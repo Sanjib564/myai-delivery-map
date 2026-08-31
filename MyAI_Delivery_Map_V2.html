@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyAI Delivery Map V2</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif;background:#f5f7fa;color:#17202a}
+header{padding:14px 16px;background:#fff;border-bottom:1px solid #ddd}h1{margin:0;font-size:21px}
+.sub{font-size:13px;color:#667085;margin-top:4px}
+#map{height:56vh;min-height:350px}
+.panel{padding:12px;background:#fff}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{border:1px solid #ddd;border-radius:10px;padding:9px;text-align:center;font-size:13px}.stat b{display:block;font-size:18px;margin-top:3px}
+button{padding:12px 14px;margin:5px 3px 0 0;border:0;border-radius:9px;font-size:15px}
+.start{background:#16803c;color:#fff}.stop{background:#b42318;color:#fff}.secondary{background:#e9eef5}
+button:disabled{opacity:.5}.status{font-size:13px;color:#667085;margin-top:9px;line-height:1.4}
+.history{margin-top:10px;border-top:1px solid #ddd;padding-top:10px}.history-item{padding:9px;border:1px solid #ddd;border-radius:9px;margin-top:7px}
+.history-item button{padding:7px 10px;font-size:13px}.empty{color:#667085;font-size:13px}
+</style>
+</head>
+<body>
+<header>
+<h1>📍 MyAI Delivery Map V2</h1>
+<div class="sub">Personal GPS route recorder • history saved on this device</div>
+</header>
+<div id="map"></div>
+<div class="panel">
+<div class="stats">
+<div class="stat">Distance<b id="distance">0.00 km</b></div>
+<div class="stat">Time<b id="time">00:00:00</b></div>
+<div class="stat">Points<b id="points">0</b></div>
+</div>
+<button id="start" class="start">▶ Start Tracking</button>
+<button id="stop" class="stop" disabled>■ Stop</button>
+<button id="clear" class="secondary">Clear History</button>
+<div id="status" class="status">Ready. Start tracking and allow location access.</div>
+<div class="history"><b>📅 Route History</b><div id="historyList"></div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function(){
+const map=L.map('map').setView([20.5937,78.9629],5);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+
+const $=id=>document.getElementById(id);
+let watchId=null,timer=null,startTime=0,totalMeters=0,route=[],marker=null;
+let line=L.polyline([],{weight:5}).addTo(map);
+
+function distance(a,b){
+ const R=6371000,p=Math.PI/180;
+ const dLat=(b.lat-a.lat)*p,dLon=(b.lon-a.lon)*p;
+ const q=Math.sin(dLat/2)**2+Math.cos(a.lat*p)*Math.cos(b.lat*p)*Math.sin(dLon/2)**2;
+ return 2*R*Math.asin(Math.sqrt(q));
+}
+function timeText(ms){
+ let s=Math.max(0,Math.floor(ms/1000));
+ return [Math.floor(s/3600),Math.floor(s%3600/60),s%60].map((v,i)=>String(v).padStart(2,'0')).join(':');
+}
+function update(){
+ $('distance').textContent=(totalMeters/1000).toFixed(2)+' km';
+ $('points').textContent=route.length;
+ if(startTime) $('time').textContent=timeText(Date.now()-startTime);
+}
+function onPosition(pos){
+ const p={lat:pos.coords.latitude,lon:pos.coords.longitude,time:Date.now(),accuracy:pos.coords.accuracy};
+ if(route.length){
+   const d=distance(route[route.length-1],p);
+   if(d>=5 && d<1000) totalMeters+=d;
+ }
+ route.push(p);
+ line.setLatLngs(route.map(x=>[x.lat,x.lon]));
+ if(!marker) marker=L.marker([p.lat,p.lon]).addTo(map).bindPopup('Current location');
+ else marker.setLatLng([p.lat,p.lon]);
+ map.setView([p.lat,p.lon],Math.max(map.getZoom(),16));
+ update();
+ $('status').textContent='Tracking • GPS accuracy ±'+Math.round(p.accuracy)+' m';
+}
+function onError(e){$('status').textContent='GPS error: '+e.message+'. Check Location permission.'}
+function saveHistory(){
+ if(route.length<2)return;
+ const history=JSON.parse(localStorage.getItem('myai_routes')||'[]');
+ history.unshift({
+   date:new Date(startTime).toLocaleString(),
+   distance:totalMeters,
+   duration:Date.now()-startTime,
+   points:route.length,
+   route:route
+ });
+ localStorage.setItem('myai_routes',JSON.stringify(history.slice(0,30)));
+ renderHistory();
+}
+function renderHistory(){
+ const h=JSON.parse(localStorage.getItem('myai_routes')||'[]');
+ const box=$('historyList');box.innerHTML='';
+ if(!h.length){box.innerHTML='<div class="empty">No saved routes yet.</div>';return}
+ h.forEach((x,i)=>{
+   const div=document.createElement('div');div.className='history-item';
+   div.innerHTML='<div><b>'+x.date+'</b></div><div class="sub">'+(x.distance/1000).toFixed(2)+' km • '+timeText(x.duration)+' • '+x.points+' points</div>';
+   const btn=document.createElement('button');btn.className='secondary';btn.textContent='Show route';
+   btn.onclick=()=>{line.setLatLngs(x.route.map(p=>[p.lat,p.lon]));map.fitBounds(line.getBounds(),{padding:[20,20]});$('status').textContent='Showing saved route: '+x.date};
+   div.appendChild(btn);box.appendChild(div);
+ });
+}
+$('start').onclick=()=>{
+ if(!navigator.geolocation){$('status').textContent='This browser does not support GPS.';return}
+ route=[];totalMeters=0;startTime=Date.now();line.setLatLngs([]);
+ update();
+ watchId=navigator.geolocation.watchPosition(onPosition,onError,{enableHighAccuracy:true,maximumAge:5000,timeout:15000});
+ timer=setInterval(update,1000);
+ $('start').disabled=true;$('stop').disabled=false;
+ $('status').textContent='Requesting GPS permission...';
+};
+$('stop').onclick=()=>{
+ if(watchId!==null)navigator.geolocation.clearWatch(watchId);
+ watchId=null;clearInterval(timer);timer=null;
+ saveHistory();
+ $('start').disabled=false;$('stop').disabled=true;
+ $('status').textContent='Tracking stopped • route saved on this device.';
+};
+$('clear').onclick=()=>{
+ if(confirm('Delete all saved route history?')){
+   localStorage.removeItem('myai_routes');renderHistory();$('status').textContent='History cleared.';
+ }
+};
+renderHistory();update();
+})();
+</script>
+</body>
+</html>
